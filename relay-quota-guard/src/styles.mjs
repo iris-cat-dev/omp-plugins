@@ -19,11 +19,15 @@ export const styles = `
 .rqg .selected{border-color:var(--accent);background:var(--tint)}
 .rqg .layout{display:grid;grid-template-columns:minmax(240px,26%) minmax(0,1fr);gap:16px;align-items:start}
 .rqg .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:10px}
-.rqg :where(input,button,textarea,select){font:inherit;color:inherit;accent-color:var(--accent);max-width:100%}
-.rqg :where(button,input:not([type=checkbox]),select,textarea){border:1px solid var(--line);border-radius:7px;min-height:32px;padding:5px 10px;background:var(--bg)}
-.rqg :where(input:not([type=checkbox]),select,textarea){display:block;width:100%;margin-top:4px}
+.rqg :where(input,button,textarea){font:inherit;color:inherit;accent-color:var(--accent);max-width:100%}
+.rqg :where(button,input:not([type=checkbox]),textarea){border:1px solid var(--line);border-radius:7px;min-height:32px;padding:5px 10px;background:var(--bg)}
+.rqg :where(input:not([type=checkbox]),textarea){display:block;width:100%;margin-top:4px}
+.rqg .choices{gap:4px;margin-top:4px}
+.rqg .choices button[aria-pressed=true]{border-color:var(--accent);background:var(--tint);font-weight:650}
+.rqg .choices button[aria-pressed=true]::before{content:'✓ ';color:var(--accent)}
+.rqg .model-result{overflow-wrap:anywhere;border-color:var(--accent)}
 .rqg textarea{resize:vertical}.rqg :where(input,textarea)::placeholder{color:var(--dim)}
-.rqg button,.rqg select,.rqg input[type=checkbox],.rqg summary{cursor:pointer}
+.rqg button,.rqg input[type=checkbox],.rqg summary{cursor:pointer}
 .rqg button{overflow-wrap:anywhere}.rqg button.link{padding:0;background:none;border:none;text-align:left;font-weight:650}
 .rqg :disabled{cursor:not-allowed;opacity:.52}
 .rqg :focus-visible{outline:2px solid var(--accent);outline-offset:2px}

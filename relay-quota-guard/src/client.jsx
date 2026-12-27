@@ -293,7 +293,18 @@ function HostCard({ item, selected, choose, change, store, run, busy }) {
   </article>;
 }
 
-function ModelRules({ policy, update, catalog, reload }) {
+function Choices({ label, value, options, onChange }) {
+  return <div className="row choices" role="group" aria-label={label}>
+    {options.map(([id, title]) => <button type="button" key={id} aria-pressed={value === id}
+      onClick={() => onChange(id)}>{title}</button>)}
+  </div>;
+}
+
+const accessModes = [['all', '全部开放'], ['allowlist', '仅允许下列模型'], ['blocklist', '禁止下列模型']];
+const effortLevels = [['unlimited', '不限'], ...THINKING_EFFORT_ORDER.map(level => [level, level])];
+const enforcementModes = [['clamp', '自动降档'], ['reject', '直接拒绝']];
+
+function ModelRules({ policy, update, catalog, reload, feedback, setFeedback, dirty }) {
   const [search, setSearch] = useState('');
   const key = policy.modelMode === 'blocklist' ? 'blockedModels' : 'allowedModels';
   const rules = policy[key];
@@ -311,19 +322,31 @@ function ModelRules({ policy, update, catalog, reload }) {
   function apply(list) {
     update({ [key]: [...new Set(list)], modelMode: key === 'allowedModels' ? 'allowlist' : 'blocklist' });
   }
+  function chooseMainModels() {
+    const matches = [...new Set(catalog.filter(model => /sonnet|haiku|medium/i.test(model.id)).map(modelKey))];
+    if (!matches.length) {
+      setFeedback(catalog.length
+        ? '目录中没有 ID 含 Sonnet、Haiku 或 Medium 的模型，原规则未改动。'
+        : '尚未获取模型目录，请先刷新目录。原规则未改动。');
+      return;
+    }
+    const unchanged = policy.modelMode === 'allowlist' && selected.size === matches.length && matches.every(id => selected.has(id));
+    if (!unchanged) apply(matches);
+    setFeedback(`${unchanged ? '当前白名单已是' : '已将白名单替换为'}全部 ${matches.length} 个匹配模型：${matches.slice(0, 3).join('、')}${matches.length > 3 ? ' 等' : ''}。`);
+  }
   return <section className="flow">
-    <div className="row spread"><h3>模型白名单</h3>
-      <select aria-label="模型访问模式" style={{ width: 'auto' }} value={policy.modelMode} onChange={e => update({ modelMode: e.target.value })}>
-        <option value="all">全部开放</option><option value="allowlist">仅允许下列模型</option><option value="blocklist">禁止下列模型</option>
-      </select></div>
+    <div className="row spread"><h3>{policy.modelMode === 'blocklist' ? '模型黑名单' : '模型访问模式'}</h3>
+      <Choices label="模型访问模式" value={policy.modelMode} options={accessModes} onChange={modelMode => update({ modelMode })} /></div>
     <div className="row"><input className="grow" type="search" aria-label="搜索模型" placeholder="搜索提供商、模型名或 ID" value={search} onChange={e => setSearch(e.target.value)} />
       {reload && <button type="button" onClick={reload}>刷新目录</button>}</div>
     <div className="row">
       <button type="button" onClick={() => apply([...rules, ...[...groups.values()].flat().map(modelKey)])}>全选当前可见</button>
       <button type="button" onClick={() => apply([])}>清空</button>
-      {key === 'allowedModels' && <button type="button" disabled={!catalog.length}
-        onClick={() => apply(catalog.filter(model => /sonnet|haiku|medium/i.test(model.id)).map(modelKey))}>仅选高性价比主力模型</button>}
+      {key === 'allowedModels' && <button type="button" onClick={chooseMainModels}>仅选高性价比主力模型</button>}
     </div>
+    {(feedback || dirty) && <div className="notice model-result" role="status">
+      {feedback}{dirty && '草稿未生效，请在下方保存主机策略。'}
+    </div>}
     <div className="scroll">{[...groups].map(([provider, models]) => <details open key={provider}>
       <summary>{provider} · {models.length}</summary>
       <div className="models">{models.map(model => {
@@ -346,7 +369,15 @@ function PolicyEditor({ item, rate, store, catalog, run, busy }) {
   const { host } = item.summary;
   const [draft, setDraft] = useState({});
   const policy = { ...host, ...draft };
-  function update(patch) { setDraft(current => ({ ...current, ...patch })); }
+  const [feedback, setFeedback] = useState('');
+  function update(patch) {
+    setFeedback('');
+    setDraft(current => ({ ...current, ...patch }));
+  }
+  function resetDraft() {
+    setFeedback('');
+    setDraft({});
+  }
   function save(event) {
     event.preventDefault();
     const patch = { ...draft, lastKnownLabel: item.label };
@@ -358,21 +389,20 @@ function PolicyEditor({ item, rate, store, catalog, run, busy }) {
     if (patch.fallbackModel === '') patch.fallbackModel = null;
     run(async () => {
       await store.change({ type: 'upsertHost', serverId: item.serverId, patch });
-      setDraft({});
+      resetDraft();
     }, '策略已保存');
   }
   return <form className="card flow" onSubmit={save}>
     <div className="row spread"><h2>主机策略</h2>{!host.protected && <Badge tone="warn">未受控 · 策略暂不生效</Badge>}</div>
     <label>远程主机备注名<input value={policy.alias} placeholder="例如：远程开发机 / 协作设备 A" onChange={e => update({ alias: e.target.value })} /></label>
-    <ModelRules policy={policy} update={update} catalog={catalog} reload={store.bridge && (() => run(store.loadCatalog))} />
+    <ModelRules policy={policy} update={update} catalog={catalog} reload={store.bridge && (() => run(store.loadCatalog))}
+      feedback={feedback} setFeedback={setFeedback} dirty={Object.keys(draft).length > 0} />
     <h3>参数锁</h3>
+    <div>最高思考强度<Choices label="最高思考强度" options={effortLevels} value={policy.maxThinkingEffort}
+      onChange={maxThinkingEffort => update({ maxThinkingEffort })} /></div>
     <div className="fields">
-      <label>最高思考强度<select value={policy.maxThinkingEffort} onChange={e => update({ maxThinkingEffort: e.target.value })}>
-        <option value="unlimited">不限</option>{THINKING_EFFORT_ORDER.map(level => <option key={level}>{level}</option>)}
-      </select></label>
-      <label>超限处理<select value={policy.thinkingEnforcement} onChange={e => update({ thinkingEnforcement: e.target.value })}>
-        <option value="clamp">自动降档</option><option value="reject">直接拒绝</option>
-      </select></label>
+      <div>超限处理<Choices label="超限处理" options={enforcementModes} value={policy.thinkingEnforcement}
+        onChange={thinkingEnforcement => update({ thinkingEnforcement })} /></div>
       <label>单次最大输出 Token<input type="number" min="1" placeholder="不限" value={policy.maxOutputTokensPerRequest ?? ''}
         onChange={e => update({ maxOutputTokensPerRequest: e.target.value === '' ? null : e.target.valueAsNumber })} /></label>
     </div>
@@ -396,7 +426,7 @@ function PolicyEditor({ item, rate, store, catalog, run, busy }) {
       </label>)}
     </div></details>
     <div className="row"><button className="primary" disabled={busy}>保存主机策略</button>
-      {Object.keys(draft).length > 0 && <button type="button" disabled={busy} onClick={() => setDraft({})}>放弃修改</button>}</div>
+      {Object.keys(draft).length > 0 && <button type="button" disabled={busy} onClick={resetDraft}>放弃修改</button>}</div>
   </form>;
 }
 
