@@ -25,7 +25,7 @@
     "zod": "4.4.3"
   },
   "peerDependencies": {
-    "@omp-desktop/plugin": "0.7.15",
+    "@omp-desktop/plugin": "0.7.16",
     "react": "19.1.0",
     "zod": "^4.4.3"
   },
