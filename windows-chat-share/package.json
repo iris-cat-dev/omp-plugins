@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "description": "Add ZIP archives shared through the Windows Share Sheet to an OMP draft.",
+  "description": "Safely unpack Windows Share Sheet WeChat chat ZIP archives into quoted text and normalized images for an OMP draft.",
   "files": ["dist", "windows", "README.md"],
   "scripts": { "build": "node build.mjs", "test": "node --test tests/*.test.mjs" },
   "ompDesktop": {
@@ -13,6 +13,7 @@
     "entries": { "client": "./dist/client.mjs", "native": "./dist/native.cjs" },
     "capabilities": ["native.main"]
   },
+  "dependencies": { "sharp": "^0.35.4" },
   "devDependencies": { "esbuild": "0.28.2" },
   "peerDependencies": { "@omp-desktop/plugin": "0.7.16", "zod": "^4.4.3" }
 }
