@@ -116,11 +116,15 @@ export function createReminderStore(file) {
     },
     // 'question' is the legacy on-disk name for all live pending items.
     // requestIds are opaque keys; a plan revision can include a message identity.
-    syncAgent(hostId, agentId, agentTitle, requestIds, enabled) {
+    syncAgent(hostId, agentId, agentTitle, requestIds, enabled, signalId = null) {
       transaction(() => {
         const active = db.prepare(`SELECT lifecycle, request_id FROM reminder_requests
           WHERE host_id = ? AND agent_id = ? AND present = 1`).all(hostId, agentId);
         const ids = new Set(requestIds);
+        // 即时信号没有待办卡。已结束的同轮信号不能因重复事件或重连再次入队。
+        if (signalId && !db.prepare(`SELECT 1 FROM reminder_requests
+          WHERE host_id = ? AND agent_id = ? AND request_id = ? AND present = 0 LIMIT 1`)
+          .get(hostId, agentId, signalId)) ids.add(signalId);
         for (const row of active) {
           if (!ids.has(row.request_id)) retire(row.lifecycle, 'OMP 请求已解决或撤回。');
         }

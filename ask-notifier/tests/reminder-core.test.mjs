@@ -74,7 +74,7 @@ function fixture(t, options = {}) {
       calls.list.push(input);
       return options.list ? options.list(input, calls.list.length) : directory([...snapshots.values()]);
     },
-    ref(id) { return { async refresh() {
+    ref(id) { return { ...options.live?.(id), async refresh() {
       calls.refresh.push(id);
       return options.refresh ? options.refresh(id, calls.refresh.length) : { agent: snapshots.get(id) ?? null };
     } }; },
@@ -102,7 +102,136 @@ function fixture(t, options = {}) {
   cleanup(t).fixtures.push(result);
   return result;
 }
-const bodyOf = messages => messages.map(({ text }) => text.replace(/^【OMP 提醒 [0-9a-f]{32} · 第 \d+\/\d+ 段】\n/u, '')).join('');
+
+const agy = (id, turnId, extra) => agent(id, [], {
+  provider: 'antigravity', activeTurn: turnId ? { turnId } : null, lastUserMessageAt: 't0', ...extra,
+});
+function timeline(connect) {
+  const listeners = new Map();
+  function live(id) {
+    const subscribe = fn => {
+      if (!listeners.has(id)) listeners.set(id, new Set());
+      const callbacks = listeners.get(id);
+      callbacks.add(fn);
+      return () => callbacks.delete(fn);
+    };
+    return { timeline: { subscribe }, async observe(fn) {
+      await connect?.(id);
+      return { unsubscribe: subscribe(fn), get timeline() { throw Error('禁止读取历史'); } };
+    } };
+  }
+  return { live, count: id => listeners.get(id)?.size ?? 0, emit(id, turnId, item) {
+    const event = typeof item === 'string' ? { type: item } : { type: 'timeline', item };
+    for (const fn of listeners.get(id) ?? []) fn({ agentId: id, event: { ...event, turnId, provider: 'antigravity' } });
+  } };
+}
+const image = (alt = '本人扫码｜微信｜腾讯云登录') => ({
+  type: 'tool_call', callId: 'picture', name: 'present_image', status: 'completed', error: null,
+  detail: { preview: { type: 'image', alt, get source() { throw Error('禁止读取图片'); } } },
+  metadata: { presentedFilesSource: 'omp-present-image', presentedFiles: [{ filePath: 'PRIVATE_FILE' }] },
+});
+const ask = status => ({ type: 'tool_call', name: 'Run ask_question', callId: 'q', status });
+const message = { type: 'assistant_message', get text() { throw Error('禁止读取正文'); } };
+
+test('只有总控发布成功的标记图立即通知，重复、旧轮次和同轮提问不再发', async t => {
+  const gate = deferred();
+  const stream = timeline(() => gate.promise);
+  const file = databaseFile(t);
+  const lead = agy('lead', 'a');
+  const entries = [lead, agy('worker', 'b', { labels: { 'omp.team.worker': 'lead' } }),
+    agy('sub', 'c', { labels: { 'paseo.parent-agent-id': 'lead' } }), agy('sandbox', 'd', { sandbox: {} })];
+  const f = fixture(t, { file, enabled: true, live: stream.live, entries });
+  await f.controller.start();
+  for (const { id } of entries.slice(1)) assert.equal(stream.count(id), 0);
+  const emit = item => stream.emit('lead', 'a', item);
+  stream.emit('lead', 'old', image());
+  for (const row of [image('微信登录二维码'), image('本人扫码｜微信｜登录｜未授权'),
+    { ...image(), status: 'failed' }, { ...image(), status: 'running' }, { ...image(), metadata: {} }]) emit(row);
+  await drain();
+  assert.equal(f.calls.inspect, 0);
+  emit(image()); f.emit(lead);
+  await until(() => f.calls.finish.length === 1);
+  assert.equal(f.controller.read().pendingCount, 0);
+  assert.match(f.calls.send[0].text, /微信扫码.*腾讯云登录/);
+  assert.doesNotMatch(f.calls.send[0].text, /PRIVATE_FILE/);
+  gate.resolve(); await drain();
+  for (const row of [image(), ask('running'), message, ask('completed'), 'turn_completed']) emit(row);
+  assert.equal(stream.count('lead'), 0);
+  await drain(); assert.equal(f.calls.send.length, 1);
+  await f.close();
+  assert.ok(!readFileSync(file).includes(Buffer.from('PRIVATE_FILE')));
+  const next = fixture(t, { file, live: stream.live, entries: [lead] });
+  await next.controller.start(); await drain();
+  emit(image()); await drain();
+  assert.equal(next.calls.send.length, 0);
+  next.emit(agy('lead', 'new'));
+  stream.emit('lead', 'new', image());
+  await until(() => next.calls.finish.length === 1);
+  assert.equal(next.calls.send.length, 1);
+});
+
+test('AGY 真实提问允许工具先后完成，目录先空闲也不丢；普通文字和取消无提醒', async t => {
+  const stream = timeline();
+  const f = fixture(t, { enabled: true, live: stream.live });
+  await f.controller.start();
+  const cases = [
+    [message], [message, ask('running'), ask('completed')], [ask('running'), message, ask('failed')],
+    [ask('running'), message, ask('completed'), 'turn_canceled'], [ask('completed'), message],
+    [ask('running'), message, ask('completed')], [ask('running'), ask('completed'), message],
+  ];
+  for (const [i, items] of cases.entries()) {
+    const id = `turn-${i}`;
+    f.emit(agy('main', id));
+    for (const item of items) stream.emit('main', id, item);
+    f.emit(agy('main', null));
+    await drain();
+    assert.equal(f.calls.send.length, Math.max(0, i - 5));
+    stream.emit('main', id, 'turn_completed');
+    await drain();
+    assert.equal(stream.count('main'), 0);
+    assert.equal(f.calls.send.length, Math.max(0, i - 4));
+  }
+  assert.equal(f.controller.read().pendingCount, 0);
+});
+
+test('AGY 并发时回复取消第二台设备，不影响另一会话权限卡', async t => {
+  const stream = timeline();
+  const gate = deferred();
+  const f = fixture(t, { enabled: true, targetMode: 'both', live: stream.live,
+    entries: [agy('a', 'x'), agy('b', 'y')], send: (_, count) => count === 1 ? gate.promise : submitted });
+  await f.controller.start(); await drain();
+  stream.emit('a', 'x', image());
+  await until(() => f.calls.send.length === 1);
+  f.emit(agy('b', 'y', { pendingPermissions: [{ id: 'permission', kind: 'tool' }] }));
+  f.emit(agy('a', null, { lastUserMessageAt: 't1' }));
+  gate.resolve(submitted);
+  await until(() => f.calls.finish.length === 1);
+  assert.deepEqual(f.calls.send.map(m => m.target), ['phone', 'phone', 'pad']);
+  assert.equal(f.controller.read().pendingCount, 1);
+  assert.equal(stream.count('a'), 0);
+  f.remove('b');
+  assert.equal(stream.count('b'), 0);
+});
+
+test('停用时撤销临时及迟到的监听，重启后只收新事件；监听失败不妨碍卡片', async t => {
+  const gate = deferred();
+  const stream = timeline(id => { if (id === 'bad') throw Error('offline'); return gate.promise; });
+  const f = fixture(t, { enabled: true, live: stream.live, entries: [agy('a', 'x')] });
+  await f.controller.start();
+  f.controller.configure({ enabled: false });
+  gate.resolve(); await drain();
+  assert.equal(stream.count('a'), 0);
+  f.controller.configure({ enabled: true }); await drain();
+  assert.equal(f.calls.send.length, 0);
+  stream.emit('a', 'x', image());
+  stream.emit('a', 'x', 'turn_failed');
+  f.emit(agy('bad', 'y', { pendingPermissions: [{ id: 'tool', kind: 'tool' }] }));
+  await until(() => f.calls.finish.length === 1);
+  assert.match(f.controller.read().error, /AGY/);
+  assert.equal(f.calls.send.length, 1);
+  assert.ok(f.calls.send[0].text.includes('会话-bad'));
+  assert.equal(stream.count('bad'), 0);
+});
 
 test('管理模式可读取且关闭不接触OMP或销毁状态库', async () => {
   const store = createReminderStore(':memory:');
@@ -126,8 +255,8 @@ test('关闭时不检查QQ，启用不补旧问题，只有新问题发送', asy
   f.emit(agent('a', [question(), question('new', '新问题正文')]));
   await until(() => f.controller.read().lastAttempt?.state === 'submitted');
   assert.equal(f.calls.send.length, 1);
-  assert.ok(bodyOf(f.calls.send).includes('新问题正文'));
-  assert.ok(!bodyOf(f.calls.send).includes('要使用哪个方案？'));
+  assert.ok(f.calls.send[0].text.includes('新问题正文'));
+  assert.ok(!f.calls.send[0].text.includes('要使用哪个方案？'));
 });
 
 test('分页合并保留实时新增与移除，不让迟到旧页恢复旧问题', async t => {
@@ -145,8 +274,8 @@ test('分页合并保留实时新增与移除，不让迟到旧页恢复旧问�
   await starting;
   await until(() => f.controller.read().lastAttempt?.state === 'submitted');
   assert.deepEqual(f.calls.refresh, ['a']);
-  assert.ok(bodyOf(f.calls.send).includes('实时新问题'));
-  assert.ok(!bodyOf(f.calls.send).includes('旧页内容'));
+  assert.ok(f.calls.send[0].text.includes('实时新问题'));
+  assert.ok(!f.calls.send[0].text.includes('旧页内容'));
   assert.equal(f.controller.read().pendingCount, 1);
 });
 
@@ -163,7 +292,7 @@ test('三种设备选择准确生效，双端使用独立requestId', async t => 
   }
 });
 
-test('选择固定在入队时；登录等待和分段期间改选不转投旧提醒', async t => {
+test('登录等待期间改选不转投旧提醒', async t => {
   const gate = deferred();
   const f = fixture(t, { enabled: true, targetMode: 'both', entries: [agent('a')],
     inspect: count => count === 1 ? offline('QQ未登录') : ready, ensure: () => gate.promise });
@@ -215,7 +344,7 @@ test('刷新期间已答、归档和排队移除均不发送旧请求', async t 
   assert.equal(f.controller.read().pendingCount, 0);
 });
 
-test('真实待处理请求各提醒一次，问答保留全部选项，审批只发送类型和会话名', async t => {
+test('选择题只保留简短选项，审批仅提示类型和位置', async t => {
   const request = question();
   request.input.questions = [{ id: 'features', question: '选择功能', multiSelect: true, allowOther: true,
     options: [{ label: '搜索' }, { label: '导出' }] }];
@@ -232,15 +361,15 @@ test('真实待处理请求各提醒一次，问答保留全部选项，审批�
   const f = fixture(t, { enabled: true, entries: [current] });
   await f.controller.start(); await until(() => f.calls.finish.length === 1);
   assert.equal(f.controller.read().pendingCount, 5);
-  const bodies = f.calls.send.map(message => bodyOf([message]));
+  const bodies = f.calls.send.map(message => message.text);
   assert.equal(bodies.length, 5);
-  for (const expected of ['会话-a', '中文工作区', 'C:/测试工程', '选择功能', '可多选', '导出（推荐）', '搜索全部条目', '搜索预览\n第二行', '自定义输入']) assert.ok(bodies[0].includes(expected), expected);
-  for (const [index, label] of ['计划待审批', '工具或权限待审批', '模式切换待确认', '有事项待确认'].entries()) {
-    const message = bodies[index + 1];
-    assert.ok(message.includes(label) && message.includes('会话-a') && message.includes('OMP 原会话'));
-    assert.ok(!message.includes('C:/测试工程') && !message.includes(privateMarker));
+  for (const expected of ['会话-a', '中文工作区', '选择功能', '多选', '导出（推荐）']) assert.ok(bodies[0].includes(expected), expected);
+  assert.doesNotMatch(bodies[0], /搜索预览|搜索全部条目|ui_1|测试工程/);
+  for (const body of bodies.slice(1)) {
+    assert.ok(body.includes('会话-a') && body.includes('中文工作区'));
+    assert.ok(!body.includes('C:/测试工程') && !body.includes(privateMarker));
   }
-  assert.match(bodies[1], /批准执行.*继续规划/u);
+  assert.equal(new Set(bodies.slice(1)).size, 4);
   f.emit(current); await drain();
   assert.equal(f.calls.send.length, 5);
 });
@@ -305,19 +434,65 @@ test('手机提交后审批已处理，即使撤回事件尚未到达也不发�
   assert.equal(f.controller.read().pendingCount, 0);
 });
 
-test('双端长问题UTF8无截断，每端完整且每设备每段独立标识', async t => {
+test('双端长问题各一条，按可见字符截短且不拆组合字符', async t => {
   const long = '开始🧵\n' + '中文🙂👨‍👩‍👧‍👦é𠀀\n'.repeat(400) + '最后：终';
   const f = fixture(t, { enabled: true, targetMode: 'both', entries: [agent('a', [question('long', long)])] });
   await f.controller.start(); await until(() => f.controller.read().lastAttempt?.state === 'submitted');
-  assert.equal(new Set(f.calls.send.map(value => value.requestId)).size, f.calls.send.length);
-  for (const target of ['phone', 'pad']) {
-    const messages = f.calls.send.filter(value => value.target === target);
-    assert.ok(bodyOf(messages).includes(long));
-    for (const [index, message] of messages.entries()) {
-      assert.ok(Buffer.byteLength(message.text) <= 4094);
-      assert.equal(Buffer.from(message.text).toString('utf8'), message.text);
-      assert.ok(message.text.includes(`第 ${index + 1}/${messages.length} 段`));
-    }
+  assert.deepEqual(f.calls.send.map(m => m.target), ['phone', 'pad']);
+  const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+  const expected = [...segmenter.segment(long.replaceAll('\n', ' '))].slice(0, 41).map(s => s.segment).join('') + '…';
+  for (const { text, requestId } of f.calls.send) {
+    assert.ok(text.includes(expected));
+    assert.ok(text.split('\n').length <= 7 && Buffer.byteLength(text) <= 4094);
+    assert.ok(!text.includes(requestId) && !text.includes('最后：终'));
+  }
+});
+
+test('推荐在末尾时保留原编号，不读描述、默认值或未显示题目正文以外的内容', async t => {
+  const request = question();
+  const first = request.input.questions[0];
+  first.options = ['甲', '乙', '丙', '丁', '戊'].map(label => ({ label }));
+  for (const field of ['description', 'preview', 'default']) {
+    Object.defineProperty(first.options[4], field, { get() { throw Error(field); } });
+  }
+  request.metadata.questions[0].recommended = 4;
+  request.input.questions.push({ id: 'extra', question: '未显示的第二题' });
+  const f = fixture(t, { enabled: true, entries: [agent('a', [request])] });
+  await f.controller.start(); await until(() => f.calls.finish.length === 1);
+  const text = f.calls.send[0].text;
+  assert.match(text, /1\. 甲\n2\. 乙\n5\. 戊（推荐）/);
+  assert.match(text, /2 项.*1 题/);
+  assert.doesNotMatch(text, /丙|丁|第二题/);
+  assert.ok(text.split('\n').length <= 7);
+});
+
+test('先检查完整题面和标题，长文末尾、非首题、未选项有秘密时不发正文', async t => {
+  const file = databaseFile(t);
+  const first = question('a', '不能外发'.repeat(20) + ' https://example.org/private');
+  const second = question('b', '不能外发');
+  second.metadata.questions.push({ id: 'other', options: [{ secret: true }] });
+  const third = question('c', '不能外发');
+  third.input.questions[0].options.push({ label: '普通' }, { label: '验证码 123456' });
+  const f = fixture(t, { file, enabled: true, entries: [agent('a', [first, second, third], { title: 'C:/private/hidden' })] });
+  await f.controller.start(); await until(() => f.calls.finish.length === 1);
+  assert.equal(f.calls.send.length, 3);
+  for (const { text } of f.calls.send) assert.doesNotMatch(text, /不能外发|private|123456|方案甲/);
+  assert.ok(!readFileSync(file).includes(Buffer.from('private/hidden')));
+});
+
+test('新扫码卡只传固定平台与动作，旧卡或无效标记不传原始标题', async t => {
+  const cards = ['微信扫码｜腾讯云登录', 'QQ扫码｜任意正文', null].map((header, i) => {
+    const request = question(String(i), '请回到 OMP 查看扫码请求');
+    Object.assign(request.input.questions[0], { id: i === 2 ? 'old' : 'qr_scan', header });
+    return request;
+  });
+  const f = fixture(t, { enabled: true, entries: [agent('a', cards)] });
+  await f.controller.start(); await until(() => f.calls.finish.length === 1);
+  assert.equal(f.calls.send.length, 3);
+  assert.match(f.calls.send[0].text, /微信扫码.*腾讯云登录/);
+  for (const { text } of f.calls.send.slice(1)) {
+    assert.match(text, /扫码/);
+    assert.doesNotMatch(text, /微信|QQ|任意正文|方案甲/);
   }
 });
 
@@ -337,7 +512,7 @@ test('每端调用前已落盘unknown，前一端提交结果不会被后一端�
   await f.controller.start(); await until(() => f.controller.read().lastAttempt?.state === 'submitted');
 });
 
-test('Pad失败不重复手机，手机继续完整分段且重载不补发', async t => {
+test('Pad失败不重复手机，重载不补发', async t => {
   const file = databaseFile(t);
   const long = '手机完整内容🙂'.repeat(1000);
   const current = agent('a', [question('partial', long)]);
@@ -347,7 +522,7 @@ test('Pad失败不重复手机，手机继续完整分段且重载不补发', as
   assert.equal(f.controller.read().lastAttempt.state, 'partial');
   assert.equal(f.controller.read().lastAttempt.targets.pad.state, 'failed');
   assert.equal(f.calls.send.filter(value => value.target === 'pad').length, 1);
-  assert.ok(bodyOf(f.calls.send.filter(value => value.target === 'phone')).includes(long));
+  assert.equal(f.calls.send.filter(value => value.target === 'phone').length, 1);
   assert.equal(f.calls.finish[0].mayClose(), false);
   const count = f.calls.send.length; f.emit(current); await drain(); assert.equal(f.calls.send.length, count);
   await f.close();
@@ -378,12 +553,12 @@ test('输入编辑器与secret不读敏感正文，也不写状态库', async t 
   const f = fixture(t, { file, enabled: true, targetMode: 'both', entries: [agent('a', requests)] });
   await f.controller.start(); await until(() => f.calls.finish.length === 1);
   assert.equal(f.calls.send.length, 6);
-  for (const message of f.calls.send) { assert.ok(message.text.includes('此会话有输入请求')); assert.ok(!message.text.includes(hidden)); }
+  for (const message of f.calls.send) assert.ok(!message.text.includes(hidden));
   assert.ok(!JSON.stringify(f.controller.read()).includes(hidden));
   assert.ok(!readFileSync(file).includes(Buffer.from(hidden)));
 });
 
-test('手机提交后停用取消Pad和后续分段，再开启不恢复旧提醒', async t => {
+test('手机提交后停用取消Pad，再开启不恢复旧提醒', async t => {
   let f;
   f = fixture(t, { enabled: true, targetMode: 'both', entries: [agent('a', [question('long', '很长🙂'.repeat(1000))])], send: () => {
     f.controller.configure({ enabled: false }); return submitted;
@@ -427,9 +602,9 @@ test('整批双端及长问题全部提交后才退出临时QQ', async t => {
   const last = deferred(); const permissions = []; let f;
   f = fixture(t, { enabled: true, targetMode: 'both', entries: [agent('a', [question('long', '长问题🙂'.repeat(1000))]), agent('b', [question('second')])],
     inspect: count => count === 1 ? offline('QQ未登录') : ready,
-    send: value => value.target === 'pad' && value.text.includes('请求：second') ? last.promise : submitted,
+    send: (_value, count) => count === 4 ? last.promise : submitted,
     finish: ({ mayClose }) => { permissions.push(mayClose()); return offline('临时QQ正常退出'); } });
-  await f.controller.start(); await until(() => f.calls.send.some(value => value.target === 'pad' && value.text.includes('请求：second')));
+  await f.controller.start(); await until(() => f.calls.send.length === 4);
   assert.equal(f.calls.finish.length, 0);
   last.resolve(submitted); await until(() => f.controller.read().connection.state === 'not_logged_in');
   assert.deepEqual(permissions, [true]); assert.equal(f.calls.ensure.length, 1);
@@ -460,15 +635,16 @@ test('空队列不空转，原已打开QQ不关闭，退出失败不改已提交
   await drain(); assert.equal(f.calls.finish.length, 1);
 });
 
-test('已答导致分段不完整时保持QQ打开，后续成功不擦除退出保护', async t => {
+test('已答导致双端提交不完整时保持QQ打开，后续成功不擦除退出保护', async t => {
   const gate = deferred(); const allowed = [];
-  const f = fixture(t, { enabled: true, entries: [agent('a', [question('long', '长问题🙂'.repeat(1000))])],
+  const f = fixture(t, { enabled: true, targetMode: 'both', entries: [agent('a')],
     send: (value, count) => count === 1 ? gate.promise : submitted,
     finish: ({ mayClose }) => { allowed.push(mayClose()); return null; } });
   await f.controller.start(); await until(() => f.calls.send.length === 1);
   f.emit(agent('a', [])); gate.resolve(submitted);
   await until(() => f.calls.finish.length === 1);
-  assert.equal(f.controller.read().lastAttempt.targets.phone.state, 'partial');
+  assert.equal(f.controller.read().lastAttempt.targets.phone.state, 'submitted');
+  assert.equal(f.controller.read().lastAttempt.targets.pad.state, 'skipped');
   f.emit(agent('a', [question('later')])); await until(() => f.calls.finish.length === 2);
   assert.deepEqual(allowed, [false, false]);
 });

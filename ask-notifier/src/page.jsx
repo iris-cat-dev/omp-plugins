@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BellRing, CheckCircle2, CirclePause, MessageSquare, RefreshCw, Send, WifiOff } from 'lucide-react';
+import { testReminderText } from './reminder-message.mjs';
 
 const connectionLabels = { ready: '已登录', not_logged_in: '未登录', unsupported: '当前版本不支持', multiple_accounts: '检测到多个登录账号', not_installed: '未找到 QQ 安装', login_timeout: '等待 QQ 自动登录超时', error: '连接检查失败' };
 const attemptLabels = { submitted: '已提交给 QQ', unknown: '发送结果未知', failed: '未能发送', error: '状态检查失败', not_logged_in: '未登录，已跳过', unsupported: '不支持，已跳过', multiple_accounts: '多个账号，已跳过', canceled: '事项已结束，未发送', skipped: '已跳过', partial: '部分已提交给 QQ', not_installed: '未找到 QQ', login_timeout: 'QQ 自动登录超时' };
@@ -69,7 +70,7 @@ export function ReminderPage({ api, theme }) {
       @media(hover:hover){.wn-button:hover:not(:disabled){border-color:var(--wn-accent)}}.wn-primary{border-color:var(--wn-accent)}.wn-note{display:flex;gap:10px;align-items:flex-start}.wn-note svg{flex:none;margin-top:3px;color:var(--wn-muted)}.wn-error{color:var(--wn-danger);margin-top:16px!important}.wn-result-note{margin-top:8px!important}.wn-preview{margin:12px 0 0;padding:16px;border-left:3px solid var(--wn-accent);background:color-mix(in srgb,var(--wn-muted) 7%,transparent);white-space:pre-wrap;font:inherit;line-height:1.8}.wn-page ::selection{background:color-mix(in srgb,var(--wn-accent) 30%,transparent)}
       @media(max-width:520px){.wn-page{padding:24px 16px 48px}.wn-toggle{gap:16px}.wn-options{flex-direction:column;gap:4px}.wn-button{flex:1;min-width:0}.wn-actions{gap:8px}.wn-meta div{grid-template-columns:64px minmax(0,1fr);gap:12px}}
     `}</style>
-    <header><div className="wn-title"><BellRing size={26} aria-hidden="true" /><h1>OMP 询问提醒</h1></div><p className="wn-muted">OMP 有问题、计划或权限等事项待你确认时，通过 QQ 提醒所选设备。</p></header>
+    <header><div className="wn-title"><BellRing size={26} aria-hidden="true" /><h1>OMP 询问提醒</h1></div><p className="wn-muted">问题、扫码和审批通过 QQ 提醒。请回 omp-desktop 原会话处理。</p></header>
     <section className="wn-section" aria-busy={busy === 'configure'}>
       <label className="wn-toggle"><span><strong>自动提醒</strong><p className="wn-muted">QQ 未登录时尝试临时自动登录；整批提醒提交后退出，原已登录的 QQ 保持打开。</p></span><input type="checkbox" aria-label="自动提醒" checked={state?.enabled ?? false} disabled={settingsDisabled} onChange={event => { const enabled = event.target.checked; void run('configure', () => api.configure({ enabled })); }} /></label>
       {state && !active && <p className="wn-muted" style={{ marginTop: 12 }}>当前为管理模式。请先在插件管理中启用本插件。</p>}
@@ -103,6 +104,6 @@ export function ReminderPage({ api, theme }) {
         {hasUnknown && <p className="wn-result-note">发送结果未知，请在对应设备核对；不会自动重发。</p>}
       </> : <p className="wn-muted">{state ? '还没有提醒记录。' : '读取状态后显示提醒记录。'}</p>}
     </section>
-    <section className="wn-section"><div className="wn-note"><MessageSquare size={18} aria-hidden="true" /><div><h2>收到后，回 OMP 处理</h2><p className="wn-muted">普通问答会附上问题和选项。审批只提示类型和会话，不转发计划正文或命令。在 QQ 中回复不会提交到 OMP。</p></div></div><blockquote className="wn-preview">{'【OMP 待你确认】\n会话：旅行计划\n事项：计划待审批\n\n请回到 OMP 原会话，选择「批准执行」或「继续规划」。'}</blockquote></section>
+    <section className="wn-section"><div className="wn-note"><MessageSquare size={18} aria-hidden="true" /><div><h2>测试提醒预览</h2><p className="wn-muted">普通问题只列首题和最多三项。AGY 主动提问不转发正文。审批只报类型，扫码图留在原会话。插件不读取 QQ 回复。</p></div></div><blockquote className="wn-preview">{testReminderText}</blockquote></section>
   </main>;
 }
