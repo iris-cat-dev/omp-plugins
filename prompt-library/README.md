@@ -2,7 +2,7 @@
 
 简体中文：[README.zh-CN.md](./README.zh-CN.md)
 
-A local plugin for **omp-desktop 0.7.16**. Save frequently used prompts as cards, organize and find them by category and tags, copy them to the clipboard, or attach the full body to a chat message. On first launch, 3 Chinese starter prompts are included—you can edit or delete them, and deleting all of them will not restore them.
+A local plugin for **omp-desktop 0.7.17**. Save frequently used prompts as cards, organize and find them by category and tags, copy them to the clipboard, or attach the full body to a chat message. On first launch, 3 Chinese starter prompts are included—you can edit or delete them, and deleting all of them will not restore them.
 
 ## 1. Install from Folder
 
