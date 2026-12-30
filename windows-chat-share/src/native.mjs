@@ -3,7 +3,7 @@ import { lstat, mkdir, realpath, rename, unlink, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { app } from 'electron';
 import { createInbox } from './inbox.mjs';
-import { search, readFile } from './rpc.mjs';
+import { search, readFile, resolveAttachment } from './rpc.mjs';
 
 async function removePermit(file) {
   try { await unlink(file); }
@@ -41,7 +41,13 @@ export default async function setup(ctx) {
   await mkdir(ctx.desktop.dataDirectory, { recursive: true });
   const directory = await realpath(ctx.desktop.dataDirectory);
   const inbox = createInbox(directory);
+  const clearCache = () => inbox.clear();
+  ctx.desktop.beforeStop(clearCache);
+  ctx.own(clearCache);
+  ctx.signal.addEventListener('abort', clearCache, { once: true });
+
   ctx.handle(search, async ({ query }) => ({ items: await inbox.search(query, ctx.signal) }));
+  ctx.handle(resolveAttachment, async ({ id }) => inbox.resolve(id, ctx.signal));
   ctx.handle(readFile, async (input) => ({ data: (await inbox.read(input, ctx.signal)).toString('base64') }));
   await enableReceiver(ctx, directory);
 }
